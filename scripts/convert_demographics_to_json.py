@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["firebase-admin"]
+# ///
 """
 Regenerate Snapstats demographic assets from the canonical dataset.
 
