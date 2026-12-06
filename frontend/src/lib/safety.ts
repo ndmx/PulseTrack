@@ -2,6 +2,7 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-ch
 import { getAuth, signInAnonymously } from "firebase/auth"
 import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, Timestamp, where, type DocumentData } from "firebase/firestore"
 import { getFunctions, httpsCallable } from "firebase/functions"
+import { getStorage, ref, uploadBytes } from "firebase/storage"
 import { app, db } from "./firebase"
 
 export type IncidentCategory = "security" | "traffic" | "fire" | "medical" | "weather" | "utilities" | "structure" | "community"
@@ -152,21 +153,61 @@ export type ReportDraft = {
   longitude: number
 }
 
-export async function submitReport(draft: ReportDraft): Promise<string> {
+export type ReportEvidence = {
+  kind: "photo" | "voice"
+  blob: Blob
+  contentType: string
+  filename: string
+  durationSeconds?: number
+}
+
+const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024 - 1
+
+export async function submitReport(draft: ReportDraft, evidence: ReportEvidence[] = []): Promise<string> {
   if (!reportingAvailable) throw new Error("Browser reporting is not enabled yet.")
   const auth = getAuth(app)
   if (!auth.currentUser) await signInAnonymously(auth)
+  const uid = auth.currentUser?.uid
+  if (!uid) throw new Error("The report could not be signed in. Please try again.")
+  const clientRef = crypto.randomUUID()
+  const uploaded = await uploadEvidence(uid, clientRef, evidence)
   const submit = httpsCallable(getFunctions(app, "us-central1"), "submit_incident")
   const result = await submit({
     ...draft,
     subtype: defaultSubtype[draft.category],
     status: "Active",
     use_approximate_location: true,
-    client_ref: crypto.randomUUID(),
+    client_ref: clientRef,
     source: "web",
-    evidence: [],
+    evidence: uploaded,
   })
   const id = (result.data as { incident_id?: unknown })?.incident_id
   if (typeof id !== "string" || !id) throw new Error("The report was sent, but no incident ID was returned.")
   return id
+}
+
+async function uploadEvidence(uid: string, clientRef: string, evidence: ReportEvidence[]) {
+  const storage = getStorage(app)
+  const uploaded = []
+  for (const item of evidence.slice(0, 4)) {
+    if (item.blob.size <= 0 || item.blob.size > MAX_EVIDENCE_BYTES) {
+      throw new Error("Each photo or recording must be under 10 MB.")
+    }
+    if (item.kind === "photo" && !item.contentType.startsWith("image/")) throw new Error("Photo evidence must be an image.")
+    if (item.kind === "voice" && !item.contentType.startsWith("audio/")) throw new Error("Voice evidence must be audio.")
+    const safeName = item.filename.replace(/[^\w.-]+/g, "-").replace(/^\.+/, "").slice(0, 80) || (item.kind === "photo" ? "photo.jpg" : "voice.webm")
+    const path = `incident_reports/${uid}/${clientRef}/${crypto.randomUUID()}-${safeName}`
+    await uploadBytes(ref(storage, path), item.blob, {
+      contentType: item.contentType,
+      customMetadata: { kind: item.kind, client_ref: clientRef },
+    })
+    uploaded.push({
+      kind: item.kind,
+      storage_path: path,
+      content_type: item.contentType,
+      size_bytes: item.blob.size,
+      ...(item.durationSeconds != null ? { duration_seconds: item.durationSeconds } : {}),
+    })
+  }
+  return uploaded
 }

@@ -6,18 +6,22 @@ import type { SafetyIncident } from "../lib/safety"
 type Props = {
   incidents: SafetyIncident[]
   center: [number, number] | null
+  userLocation: [number, number] | null
   onSelect: (id: string) => void
   visible: boolean
 }
 
-export default function SafetyMap({ incidents, center, onSelect, visible }: Props) {
+export default function SafetyMap({ incidents, center, userLocation, onSelect, visible }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const pins = useRef<L.LayerGroup | null>(null)
+  const you = useRef<L.LayerGroup | null>(null)
+  const initialCenter = useRef(center)
 
   useEffect(() => {
     if (!host.current || map.current) return
-    const instance = L.map(host.current, { zoomControl: false, scrollWheelZoom: false }).setView([20, 0], 2)
+    const start = initialCenter.current
+    const instance = L.map(host.current, { zoomControl: false, scrollWheelZoom: false }).setView(start ?? [20, 0], start ? 13 : 2)
     L.control.zoom({ position: "bottomright" }).addTo(instance)
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -49,8 +53,25 @@ export default function SafetyMap({ incidents, center, onSelect, visible }: Prop
   }, [incidents, onSelect])
 
   useEffect(() => {
-    if (center) map.current?.setView(center, 11)
+    if (center) map.current?.setView(center, 13)
   }, [center])
+
+  useEffect(() => {
+    const instance = map.current
+    if (!instance) return
+    you.current?.remove()
+    you.current = null
+    if (!userLocation) return
+    const group = L.layerGroup().addTo(instance)
+    L.circleMarker(userLocation, {
+      radius: 18, stroke: false, fillColor: "#1d6fe8", fillOpacity: 0.18, interactive: false,
+    }).addTo(group)
+    L.circleMarker(userLocation, {
+      radius: 6, color: "#fffcf7", weight: 2, fillColor: "#1d6fe8", fillOpacity: 1, interactive: false,
+    }).addTo(group)
+    you.current = group
+    return () => { group.remove(); if (you.current === group) you.current = null }
+  }, [userLocation])
 
   useEffect(() => {
     if (visible) window.setTimeout(() => map.current?.invalidateSize(), 60)
